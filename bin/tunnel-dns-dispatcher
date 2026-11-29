@@ -27,7 +27,7 @@
 # OMARCHY_WG_DNS_DRY_RUN=1 prints the resolvectl calls instead of running
 # them (for testing without root).
 
-set -u
+set -uf
 export PATH=/usr/bin:/usr/sbin
 
 run() {
@@ -92,7 +92,7 @@ apply_all() {
   local servers domains routing
   while IFS=: read -r uuid type device state; do
     [[ $type == wireguard && -n $device && $state == activated ]] || continue
-    [[ $uuid =~ ^[0-9a-fA-F-]{36}$ && $device =~ ^[A-Za-z0-9_=+.-]{1,15}$ ]] || continue
+    [[ $uuid =~ ^[0-9a-fA-F-]{36}$ && $device =~ ^[A-Za-z0-9_=+.][A-Za-z0-9_=+.-]{0,14}$ ]] || continue
     read_profile "$uuid"
     ((${#servers[@]})) || continue
     # A tunnel with its own routing domains is split DNS: it never takes

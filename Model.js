@@ -745,7 +745,7 @@ function parseActivations(raw) {
 }
 
 function isInterfaceName(name) {
-  return /^[A-Za-z0-9_=+.-]{1,15}$/.test(String(name || ""))
+  return /^[A-Za-z0-9_=+.][A-Za-z0-9_=+.-]{0,14}$/.test(String(name || ""))
 }
 
 function canToggle(tunnel) {

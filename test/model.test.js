@@ -62,6 +62,8 @@ assert.deepStrictEqual(M.upCommand(ext), [])
 assert.deepStrictEqual(M.upCommand(home), ["nmcli", "connection", "up", "uuid", UUID])
 assert.deepStrictEqual(M.downCommand(tunnels[2]), ["pkexec", "wg-quick", "down", "roadwarrior"])
 assert.strictEqual(M.isInterfaceName("a; rm -rf /"), false)
+assert.strictEqual(M.isInterfaceName("-x"), false)
+assert.strictEqual(M.isInterfaceName("wg-0"), true)
 
 // Fast polls keep config from the last full poll.
 const fast = M.parseSnapshot("I\thome\t5000\t9000\t1420\t10.99.0.2/32")

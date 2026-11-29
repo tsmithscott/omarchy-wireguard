@@ -40,9 +40,10 @@ cat >"$tmp" <<HELPER
 #!/bin/bash
 $WG_PLUGIN_MARKER
 # Read-only WireGuard runtime stats for the Omarchy WireGuard plugin.
-# Interface lines lose their private key, peer lines their preshared key.
+# Interface lines lose their private key, peer lines their preshared key;
+# lines of any other shape are dropped.
 set -euo pipefail
-/usr/bin/wg show all dump | /usr/bin/awk 'BEGIN { FS = OFS = "\\t" } NF == 5 { \$2 = "(hidden)" } NF == 9 { \$3 = "(hidden)" } { print }'
+/usr/bin/wg show all dump | /usr/bin/awk '$WG_PLUGIN_REDACT_AWK'
 HELPER
 wg_plugin_seal "$tmp" "$sealed"
 { printf '%s\n' "$WG_PLUGIN_MARKER"; wg_plugin_legacy_rule "$user"; } >"$tmp"

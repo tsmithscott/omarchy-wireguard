@@ -38,6 +38,11 @@ WG_PLUGIN_LEGACY_SHA256=(
   fcdf84a8ed116007812609694d07c28648c1217b8b4741bf7ebbb5aad371072f # omarchy-wg-dump, 1.5.1 (unsealed marker)
 )
 
+# awk program of the peer-stats helper: keeps only `wg show all dump` lines in
+# the known shapes (5 fields for an interface, 9 for a peer), with the private
+# or preshared key hidden. Any other shape is dropped rather than risk a key.
+WG_PLUGIN_REDACT_AWK='BEGIN { FS = OFS = "\t" } NF == 5 { $2 = "(hidden)"; print } NF == 9 { $3 = "(hidden)"; print }'
+
 # The sudoers rule setup-peer-stats writes for user $1, before the marker
 # line is added and sealed. Releases before 1.5.2 installed it unsealed.
 wg_plugin_legacy_rule() {
