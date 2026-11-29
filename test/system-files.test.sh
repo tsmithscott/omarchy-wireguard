@@ -103,4 +103,8 @@ wg_plugin_remove "$WG_PLUGIN_RULE" >/dev/null
 [[ ! -e $WG_PLUGIN_RULE ]] && echo "ok   remove deletes our file" || { echo "FAIL remove kept our file"; fail=1; }
 wg_plugin_may_write "$t/nothing" && echo "ok   may_write allows absent path" || { echo "FAIL may_write refused absent path"; fail=1; }
 
+redacted=$(printf 'wg0\tPRIV\tPUB\t1\toff\nwg0\tPEER\tPSK\te\ta\t0\t0\t0\toff\nwg0\tPEER\tPSK\te\ta\t0\t0\t0\toff\tNEW\nwg0\tPRIV\tPUB\t1\toff\tNEW\n' | awk "$WG_PLUGIN_REDACT_AWK")
+if [[ $redacted == *PRIV* || $redacted == *PSK* ]]; then echo "FAIL redaction leaked a key"; fail=1; else echo "ok   redaction hides keys and drops unknown line shapes"; fi
+[[ $(wc -l <<<"$redacted") == 2 ]] && echo "ok   redaction keeps the two known shapes" || { echo "FAIL redaction output: $redacted"; fail=1; }
+
 exit $fail

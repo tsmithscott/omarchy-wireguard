@@ -8,7 +8,7 @@
 
 set -u
 for dev in "$@"; do
-  [[ $dev =~ ^[A-Za-z0-9_=+.-]{1,15}$ ]] || continue
+  [[ $dev =~ ^[A-Za-z0-9_=+.][A-Za-z0-9_=+.-]{0,14}$ ]] || continue
   pattern="device \\(${dev//./\\.}\\): Activation: successful"
   line=$(journalctl -b -u NetworkManager.service --no-pager -q -o short-unix -n 1 -g "$pattern" 2>/dev/null | tail -1)
   at=${line%% *}
