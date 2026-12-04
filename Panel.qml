@@ -1562,10 +1562,16 @@ Panel {
     property string value: ""
     property string placeholder: ""
     signal committed(string text)
-    function activate() { field.forceActiveFocus(); field.selectAll() }
+    function activate() {
+      var f = fieldLoader.item
+      if (f) { f.forceActiveFocus(); f.selectAll() }
+    }
     // Follow the saved value (another tunnel selected, a refresh) unless the
     // field is being edited.
-    onValueChanged: if (!field.activeFocus) field.text = value
+    onValueChanged: {
+      var f = fieldLoader.item
+      if (f && !f.activeFocus) f.text = value
+    }
 
     ColumnLayout {
       width: parent.width
@@ -1573,20 +1579,32 @@ Panel {
 
       SettingLabel { label: textRow.label; hint: textRow.hint }
 
-      TextField {
-        id: field
+      // The editable field exists only while this row is on screen. `visible`
+      // is the effective visibility, so it turns false when Settings is
+      // closed, the section is collapsed or the setting doesn't apply. A
+      // hidden but live text input can still query the clipboard on some Qt
+      // Wayland builds and stall the shell, so the field is destroyed instead.
+      Loader {
+        id: fieldLoader
         Layout.fillWidth: true
-        foreground: root.foreground
-        text: textRow.value
-        placeholderText: textRow.placeholder
-        // Save on Enter or when focus leaves, only if something changed.
-        function commit() {
-          var next = text.trim()
-          if (next !== textRow.value) textRow.committed(next)
+        active: textRow.visible
+        sourceComponent: TextField {
+          id: field
+          foreground: root.foreground
+          text: textRow.value
+          placeholderText: textRow.placeholder
+          // Save on Enter or when focus leaves, only if something changed.
+          function commit() {
+            var next = text.trim()
+            if (next !== textRow.value) textRow.committed(next)
+          }
+          onAccepted: { commit(); field.focus = false; root.refocus() }
+          onEditingFinished: commit()
+          Keys.onEscapePressed: { text = textRow.value; field.focus = false; root.refocus() }
+          // Hidden while being edited (section collapsed with the mouse):
+          // editingFinished has saved it; give keyboard focus back to the panel.
+          onActiveFocusChanged: if (!activeFocus && !textRow.visible) Qt.callLater(root.refocus)
         }
-        onAccepted: { commit(); field.focus = false; root.refocus() }
-        onEditingFinished: commit()
-        Keys.onEscapePressed: { text = textRow.value; field.focus = false; root.refocus() }
       }
     }
   }
