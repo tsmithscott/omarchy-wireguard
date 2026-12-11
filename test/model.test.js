@@ -60,7 +60,7 @@ assert.strictEqual(M.canToggle(ext), false)
 assert.deepStrictEqual(M.upCommand(ext), [])
 
 assert.deepStrictEqual(M.upCommand(home), ["nmcli", "connection", "up", "uuid", UUID])
-assert.deepStrictEqual(M.downCommand(tunnels[2]), ["pkexec", "wg-quick", "down", "roadwarrior"])
+assert.deepStrictEqual(M.downCommand(tunnels[2]), ["/usr/bin/pkexec", "/usr/bin/wg-quick", "down", "roadwarrior"])
 assert.strictEqual(M.isInterfaceName("a; rm -rf /"), false)
 
 // Fast polls keep config from the last full poll.
@@ -332,13 +332,23 @@ for (const file of fs.readdirSync(path.join(__dirname, "..")).filter(f => f.ends
   assert.deepStrictEqual(M.routingDomains(mkt({ dnsSearch: ["~", "~.", "~home.lan", "lan"] })), ["home.lan"])
   assert.strictEqual(M.dnsScope(mkt({ dnsSearch: ["~"] })), "all")
   assert.strictEqual(M.dnsScope(mkt({ dnsSearch: ["~home.lan"] })), "domains")
+  assert.strictEqual(M.dnsScope(mkt({ dnsSearch: ["~.", "~home.lan"] })), "all")
+  assert.strictEqual(M.dnsScope(mkt({ dnsSearch: ["~", "~home.lan"] })), "all")
   assert.deepStrictEqual(M.parseDomains("home.lan, ~corp.example .x.y. bad_domain -a.b"), { list: ["home.lan", "corp.example", "x.y"], bad: ["bad_domain", "-a.b"] })
 
   const r = M.dnsScopeCommands(mkt({ dnsSearch: ["~", "lan"], dnsPriority: -50 }), "domains", "home.lan")
   assert.deepStrictEqual(r.commands, [
-    ["nmcli", "connection", "modify", "uuid", UUID, "ipv4.dns-search", "~,lan,~home.lan", "ipv6.dns-search", "", "ipv4.dns-priority", "0", "ipv6.dns-priority", "0"],
+    ["nmcli", "connection", "modify", "uuid", UUID, "ipv4.dns-search", "lan,~home.lan", "ipv6.dns-search", "", "ipv4.dns-priority", "0", "ipv6.dns-priority", "0"],
     ["nmcli", "device", "reapply", "home"]])
   assert.strictEqual(M.dnsScopeCommands(mkt(), "domains", "").empty, true)
+  // "Only its domains" never keeps a catch-all, even one added by hand.
+  assert.deepStrictEqual(M.dnsScopeCommands(mkt({ dnsSearch: ["~.", "~home.lan"] }), "domains", "home.lan, corp.example").commands[0].slice(5, 9),
+    ["ipv4.dns-search", "~home.lan,~corp.example", "ipv6.dns-search", ""])
+  assert.deepStrictEqual(M.dnsScopeCommands(mkt({ dnsSearch: ["~.", "~home.lan"] }), "domains", "home.lan").commands[0].slice(5, 9),
+    ["ipv4.dns-search", "~home.lan", "ipv6.dns-search", ""])
+  // "All lookups" leaves an existing catch-all alone.
+  assert.deepStrictEqual(M.dnsScopeCommands(mkt({ dnsSearch: ["~.", "~home.lan"] }), "all", "").commands[0].slice(5, 9),
+    ["ipv4.dns-search", "~.", "ipv6.dns-search", ""])
   assert.deepStrictEqual(M.dnsScopeCommands(mkt(), "domains", "a_b").bad, ["a_b"])
   assert.deepStrictEqual(M.dnsScopeCommands(mkt({ dnsSearch: ["~home.lan", "lan"] }), "all", "").commands[0].slice(5, 9), ["ipv4.dns-search", "lan", "ipv6.dns-search", ""])
   assert.deepStrictEqual(M.dnsScopeCommands(mkt({ dnsSearch: ["lan"] }), "all", "").commands, [])
@@ -360,4 +370,19 @@ for (const file of fs.readdirSync(path.join(__dirname, "..")).filter(f => f.ends
     { "home-router": 1795223443069, wg1: 1795223000000 })
 }
 
+
+// ---- undoing a route-all change whose reconnect failed ----
+{
+  const UUID2 = "11111111-2222-3333-4444-555555555555"
+  const mkt = (over) => Object.assign({ id: "nm:h", kind: "nm", uuid: UUID2, device: "home", active: true, addresses: ["10.1.0.2/24"], dns: ["10.73.12.53"], routes: [], routeSpecs: ["192.168.1.0/24 10.1.0.1 50"], neverDefault: { v4: false, v6: false }, familyOff: { v4: false, v6: true }, peers: [{ allowedIps: ["0.0.0.0/0"] }] }, over || {})
+  // Turning it off added a route for the DNS server: undo restores the old list.
+  assert.deepStrictEqual(M.routeAllUndoCommands(mkt(), false), [
+    ["nmcli", "connection", "modify", "uuid", UUID2, "ipv4.never-default", "no", "ipv6.never-default", "no", "ipv4.routes", "192.168.1.0/24 10.1.0.1 50", "ipv6.routes", ""],
+    ["nmcli", "connection", "up", "uuid", UUID2]])
+  // Turning it on touched only never-default.
+  assert.deepStrictEqual(M.routeAllUndoCommands(mkt({ neverDefault: { v4: true, v6: true } }), true), [
+    ["nmcli", "connection", "modify", "uuid", UUID2, "ipv4.never-default", "yes", "ipv6.never-default", "yes"],
+    ["nmcli", "connection", "up", "uuid", UUID2]])
+  assert.deepStrictEqual(M.routeAllUndoCommands(mkt(), true), [])
+}
 console.log("model tests passed")

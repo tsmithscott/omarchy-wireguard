@@ -7,6 +7,9 @@ import "Model.js" as Model
 // Polls bin/wg-status, keeps the tunnel list, computes throughput, and runs
 // toggles. Never needs root for NetworkManager tunnels; wg-quick tunnels go
 // through pkexec, and live peer stats through an optional sudo helper.
+// Nothing from the plugin folder is ever run as root by the plugin: the
+// optional system files (peer stats helper, DNS hook) are installed by the
+// user from a terminal, with the commands the panel copies.
 Item {
   id: root
 
@@ -17,9 +20,9 @@ Item {
 
   readonly property string pluginDir: String(Qt.resolvedUrl(".")).replace(/^file:\/\//, "").replace(/\/+$/, "")
   readonly property string statusScript: pluginDir + "/bin/wg-status"
-  readonly property string setupScript: pluginDir + "/bin/setup-peer-stats"
-  readonly property string dnsSetupScript: pluginDir + "/bin/setup-tunnel-dns"
-  readonly property string dnsDispatcher: pluginDir + "/bin/tunnel-dns-dispatcher"
+  // Terminal commands for the optional root setup (see README).
+  readonly property string peerStatsCommand: "sudo " + Util.shellQuote(pluginDir + "/bin/setup-peer-stats") + " " + Util.shellQuote(userName)
+  readonly property string dnsFixCommand: "sudo " + Util.shellQuote(pluginDir + "/bin/setup-tunnel-dns")
   readonly property string sinceScript: pluginDir + "/bin/wg-since"
   readonly property string userName: Quickshell.env("USER") || Quickshell.env("LOGNAME") || ""
 
@@ -342,10 +345,12 @@ Item {
 
   property var _queue: []
 
-  function enqueue(command, tunnelId, label) {
+  // `after(ok)`, if given, runs once the command has exited: ok is true for
+  // exit status 0.
+  function enqueue(command, tunnelId, label, after) {
     if (!command || command.length === 0) return
     var q = _queue.slice()
-    q.push({ command: command, id: tunnelId || "", label: label || "" })
+    q.push({ command: command, id: tunnelId || "", label: label || "", after: after || null })
     _queue = q
     runNext()
   }
@@ -356,31 +361,41 @@ Item {
     var job = q.shift()
     _queue = q
     actionProcess.currentId = job.id
+    actionProcess.after = job.after
     actionProcess.command = job.command
     if (job.label !== "") actionStatus = job.label
     actionProcess.running = true
   }
 
+  // Tunnels that have to go once `t` routes all traffic: every other
+  // active one when "exclusive" is on, otherwise only the other full tunnels
+  // of the same address family (split tunnels are left alone).
+  function replacedBy(t) {
+    var others = exclusive
+      ? activeTunnels.filter(function(o) { return o.id !== t.id })
+      : Model.routeConflicts(t, activeTunnels)
+    return others.filter(function(o) { return Model.canToggle(o) })
+  }
+
+  // Make before break: the tunnels `t` replaces stay up until `t` is
+  // connected, so a failed connection never leaves traffic on the normal
+  // network. `onFail` runs instead when it doesn't connect.
+  function afterConnect(t, replaced, onFail) {
+    return function(ok) {
+      if (!ok) { if (onFail) onFail(); return }
+      for (var i = 0; i < replaced.length; i++) down(replaced[i])
+      if (replaced.length > 0) notifyReplaced(t, replaced.map(function(o) { return o.name }))
+    }
+  }
+
   function up(t) {
     if (!Model.canToggle(t) || isActive(t)) return
-    if (exclusive) {
-      for (var i = 0; i < activeTunnels.length; i++) {
-        var other = activeTunnels[i]
-        if (other.id !== t.id && Model.canToggle(other)) down(other)
-      }
-    } else {
-      // Two full tunnels would fight over the default route, so the new one
-      // replaces the old. Split tunnels are left alone.
-      var clash = Model.routeConflicts(t, activeTunnels)
-      var replaced = []
-      for (var j = 0; j < clash.length; j++) {
-        if (Model.canToggle(clash[j])) { down(clash[j]); replaced.push(clash[j].name) }
-      }
-      if (replaced.length > 0) notifyReplaced(t, replaced)
-    }
+    // Two full tunnels would fight over the default route, so the new one
+    // replaces the old, once it is up.
+    var replaced = replacedBy(t)
     setPending(t, true)
     rememberLast(t)
-    enqueue(Model.upCommand(t), t.id)
+    enqueue(Model.upCommand(t), t.id, "", afterConnect(t, replaced, null))
   }
 
   function down(t) {
@@ -438,19 +453,16 @@ Item {
     importProcess.running = true
   }
 
-  function enablePeerStats() {
-    if (userName === "" || setupProcess.running) return
+  // The plugin never elevates its own files: it copies the setup command
+  // for the user to run in a terminal, and shows `message` meanwhile. The
+  // next poll notices once the files are installed.
+  function copySetupCommand(command, message) {
+    if (command === "" || userName === "") return
     _statsBlocked = false
-    setupProcess.command = ["pkexec", "bash", setupScript, userName]
-    actionStatus = "Waiting for authorization…"  // i18n: ignore
-    setupProcess.running = true
-  }
-
-  function installDnsFix() {
-    if (setupProcess.running) return
-    setupProcess.command = ["pkexec", "bash", dnsSetupScript, dnsDispatcher]
-    actionStatus = "Waiting for authorization…"  // i18n: ignore
-    setupProcess.running = true
+    copy(command)
+    lastError = ""
+    actionStatus = message
+    setupNote.restart()
   }
 
   // Make `t` the tunnel whose DNS answers every lookup while it is up, or pass
@@ -492,18 +504,25 @@ Item {
   function setRouteAll(t, on) {
     var cmds = Model.routeAllCommands(t, on)
     if (cmds.length === 0) return
-    if (on && isActive(t) && !exclusive) {
-      var full = Object.assign({}, t, { neverDefault: { v4: false, v6: false } })
-      var clash = Model.routeConflicts(full, activeTunnels)
-      var replaced = []
-      for (var j = 0; j < clash.length; j++) {
-        if (Model.canToggle(clash[j])) { down(clash[j]); replaced.push(clash[j].name) }
-      }
-      if (replaced.length > 0) notifyReplaced(t, replaced)
+    if (!isActive(t) || !reconnects(cmds)) {
+      for (var i = 0; i < cmds.length; i++) enqueue(cmds[i], "")
+      return
     }
-    if (isActive(t)) setPending(t, true)
-    if (reconnects(cmds)) forgetStart(t)
-    for (var i = 0; i < cmds.length; i++) enqueue(cmds[i], "")
+    // Connected: change the profile, reconnect, and only then drop the other
+    // full tunnels it replaces. If the reconnect fails they stay up, and
+    // the profile goes back to how it was and reconnects with that.
+    var full = Object.assign({}, t, { neverDefault: { v4: false, v6: false } })
+    var replaced = on && !exclusive
+      ? Model.routeConflicts(full, activeTunnels).filter(function(o) { return Model.canToggle(o) })
+      : []
+    var undo = Model.routeAllUndoCommands(t, on)
+    setPending(t, true)
+    forgetStart(t)
+    for (var j = 0; j < cmds.length - 1; j++) enqueue(cmds[j], "")
+    enqueue(cmds[cmds.length - 1], t.id, "", afterConnect(t, replaced, function() {
+      setPending(t, true)
+      for (var k = 0; k < undo.length; k++) enqueue(undo[k], k === undo.length - 1 ? t.id : "")
+    }))
   }
 
   function checkPublicIp() {
@@ -572,6 +591,13 @@ Item {
     onTriggered: { root.actionStatus = ""; }
   }
 
+  // Long enough to read the copied command.
+  Timer {
+    id: setupNote
+    interval: 15000
+    onTriggered: { root.actionStatus = ""; }
+  }
+
   onPanelOpenChanged: if (panelOpen) {
     refresh(true)
     if (autoPublicIp && Date.now() - _publicIpAt > 60000) checkPublicIp()
@@ -600,6 +626,7 @@ Item {
   Process {
     id: actionProcess
     property string currentId: ""
+    property var after: null
     stdout: StdioCollector { id: actionOut; waitForEnd: true }
     stderr: StdioCollector { id: actionErr; waitForEnd: true }
     onExited: function(exitCode) {
@@ -610,6 +637,9 @@ Item {
       } else {
         root.lastError = ""
       }
+      var after = actionProcess.after
+      actionProcess.after = null
+      if (after) after(exitCode === 0)
       root.actionStatus = ""
       delayedRefresh.restart()
       Qt.callLater(root.runNext)
@@ -629,17 +659,6 @@ Item {
       if (exitCode !== 0) root.lastError = root.elide(String(importErr.text || "Import failed"))
       else if (out !== "") { root.lastError = ""; root.actionStatus = root.elide(out); statusClear.restart() }
       delayedRefresh.restart()
-    }
-  }
-
-  Process {
-    id: setupProcess
-    stderr: StdioCollector { id: setupErr; waitForEnd: true }
-    onExited: function(exitCode) {
-      root.actionStatus = ""
-      if (exitCode !== 0 && exitCode !== 126) root.lastError = root.elide(String(setupErr.text || "Setup failed"))
-      else if (exitCode === 0) root.lastError = ""
-      root.refresh(true)
     }
   }
 

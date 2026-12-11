@@ -8,8 +8,10 @@
 #   /etc/sudoers.d/omarchy-wg-dump     lets <user> run exactly that helper,
 #                                      with no arguments, without a password
 #
-# Run through pkexec:  pkexec setup-peer-stats <user>
-# Undo:                pkexec setup-peer-stats --remove
+# Run it yourself in a terminal (the plugin never runs it as root):
+#   sudo ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/setup-peer-stats "$USER"
+# Undo:
+#   sudo ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/setup-peer-stats --remove
 #
 # Never replaces or removes a file at either path that this plugin did not
 # install (see system-files.bash).

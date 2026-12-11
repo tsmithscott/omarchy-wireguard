@@ -651,6 +651,26 @@ function routeAllCommands(tunnel, on) {
   return [modify].concat(reconnectCommand(tunnel))
 }
 
+// Puts back what routeAllCommands(tunnel, on) changed (route-all setting and
+// extra routes, as the profile had them) and reconnects with that. Used when
+// the reconnect after the change fails.
+function routeAllUndoCommands(tunnel, on) {
+  if (!canRouteAll(tunnel) || routesAll(tunnel) === !!on) return []
+  var nd = tunnel.neverDefault || {}
+  var modify = ["nmcli", "connection", "modify", "uuid", tunnel.uuid,
+    "ipv4.never-default", nd.v4 ? "yes" : "no", "ipv6.never-default", nd.v6 ? "yes" : "no"]
+  if (!on && suggestedRoutes(tunnel).length > 0) {
+    var specs = { v4: [], v6: [] }
+    var existing = tunnel.routeSpecs || []
+    for (var i = 0; i < existing.length; i++) {
+      var c = parseCidr(String(existing[i]).trim().split(/\s+/)[0])
+      if (c) specs[c.family].push(String(existing[i]))
+    }
+    modify = modify.concat(["ipv4.routes", specs.v4.join(", "), "ipv6.routes", specs.v6.join(", ")])
+  }
+  return [modify].concat(reconnectCommand(tunnel))
+}
+
 // ---- which lookups a tunnel's DNS answers --------------------------------
 
 // "~home.lan" entries in ipv4/ipv6.dns-search: the domains a split-DNS
@@ -663,8 +683,11 @@ function routingDomains(tunnel) {
 }
 
 // "all": every lookup while connected. "domains": only names under its
-// routing domains; everything else uses the normal DNS.
+// routing domains; everything else uses the normal DNS. Routing domains next
+// to a "~" / "~." catch-all still take every lookup, so that counts as "all".
 function dnsScope(tunnel) {
+  var list = ((tunnel && tunnel.dnsSearch) || []).map(String)
+  if (list.indexOf("~") !== -1 || list.indexOf("~.") !== -1) return "all"
   return hasRoutingDomains(tunnel) ? "domains" : "all"
 }
 
@@ -685,13 +708,16 @@ function parseDomains(text) {
 // nmcli commands for the DNS scope. "domains" with an empty list changes
 // nothing (empty: true): the panel keeps the domains field open until some
 // are typed. Plain search domains are kept either way. Going split also
-// drops a "use for all lookups" priority, which no longer applies.
+// drops the "~" / "~." catch-all (NetworkManager would otherwise still send
+// every lookup to the tunnel, with or without the dispatcher hook) and a
+// "use for all lookups" priority, neither of which applies any more.
 function dnsScopeCommands(tunnel, scope, domainsText) {
   var none = { commands: [], bad: [], off: [], empty: false }
   if (!tunnel || tunnel.kind !== "nm") return none
   var keep = ((tunnel && tunnel.dnsSearch) || []).filter(function(d) {
     d = String(d || "")
-    return d.charAt(0) !== "~" || d === "~" || d === "~."
+    if (d === "~" || d === "~.") return scope !== "domains"
+    return d.charAt(0) !== "~"
   })
   var next = keep
   if (scope === "domains") {
@@ -755,14 +781,14 @@ function canToggle(tunnel) {
 function upCommand(tunnel) {
   if (!tunnel) return []
   if (tunnel.kind === "nm") return ["nmcli", "connection", "up", "uuid", tunnel.uuid]
-  if (tunnel.kind === "wgquick" && isInterfaceName(tunnel.name)) return ["pkexec", "wg-quick", "up", tunnel.name]
+  if (tunnel.kind === "wgquick" && isInterfaceName(tunnel.name)) return ["/usr/bin/pkexec", "/usr/bin/wg-quick", "up", tunnel.name]
   return []
 }
 
 function downCommand(tunnel) {
   if (!tunnel) return []
   if (tunnel.kind === "nm") return ["nmcli", "connection", "down", "uuid", tunnel.uuid]
-  if (tunnel.kind === "wgquick" && isInterfaceName(tunnel.name)) return ["pkexec", "wg-quick", "down", tunnel.name]
+  if (tunnel.kind === "wgquick" && isInterfaceName(tunnel.name)) return ["/usr/bin/pkexec", "/usr/bin/wg-quick", "down", tunnel.name]
   return []
 }
 
@@ -984,6 +1010,7 @@ if (typeof module !== "undefined") {
     PREFERRED_DNS_PRIORITY: PREFERRED_DNS_PRIORITY,
     dnsPriority: dnsPriority,
     hasRoutingDomains: hasRoutingDomains,
+    routeAllUndoCommands: routeAllUndoCommands,
     dnsRole: dnsRole,
     dnsCatchAll: dnsCatchAll,
     preferredDnsTunnel: preferredDnsTunnel,

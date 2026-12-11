@@ -3,9 +3,9 @@
 # directory, and nothing else: a file at one of those paths that the plugin
 # cannot verify it installed (see system-files.bash) is left in place.
 # Run this BEFORE `omarchy plugin remove tsmithscott.wireguard` (or any
-# time), through pkexec:
+# time), in a terminal:
 #
-#   pkexec ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/uninstall-system-files
+#   sudo ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/uninstall-system-files
 #
 # NetworkManager profiles you imported are yours and are left alone; delete
 # them in the panel first, or with `nmcli connection delete <name>`.

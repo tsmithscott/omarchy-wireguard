@@ -347,8 +347,8 @@ Panel {
   function runAction(key) {
     if (key === "import") wg.importConfig()
     else if (key === "publicIp") wg.checkPublicIp()
-    else if (key === "stats") wg.enablePeerStats()
-    else if (key === "dnsFix" || key === "dnsUpdate") wg.installDnsFix()
+    else if (key === "stats") wg.copySetupCommand(wg.peerStatsCommand, strings.t("setup.copied").arg(wg.peerStatsCommand))
+    else if (key === "dnsFix" || key === "dnsUpdate") wg.copySetupCommand(wg.dnsFixCommand, strings.t("setup.copied").arg(wg.dnsFixCommand))
   }
 
   // Bottom edge of the Settings row inside the panel's content.

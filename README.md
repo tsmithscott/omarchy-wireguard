@@ -44,27 +44,36 @@ Changing routing on a connected tunnel reconnects it (about a second). `nmcli de
 
 ## Multiple tunnels
 
-Split tunnels (peers that only route specific networks, or tunnels with Route all traffic off) run side by side. A full tunnel, one that routes all traffic (`0.0.0.0/0` or `::/0`, or the `/1` halves), can't share the default route with another full tunnel. So bringing one up disconnects any other full tunnel for the same address family, and a notification says which one went down. Turn on "One tunnel at a time" in Settings to have every connect disconnect all the others.
+Split tunnels (peers that only route specific networks, or tunnels with Route all traffic off) run side by side. A full tunnel, one that routes all traffic (`0.0.0.0/0` or `::/0`, or the `/1` halves), can't share the default route with another full tunnel. So once one has connected, any other full tunnel for the same address family is disconnected, and a notification says which one went down. The old tunnel stays up until the new one is connected, so if the new one fails to connect, your traffic never falls back to the normal network. The same goes for turning on Route all traffic for a connected tunnel. If its reconnect fails, its previous routing setting is put back. Turn on "One tunnel at a time" in Settings to have every connect disconnect all the others.
 
 ## Tunnel sources
 
 | Kind | Where from | Toggle |
 |---|---|---|
 | NetworkManager | saved `wireguard` profiles | `nmcli connection up/down`, no root |
-| wg-quick | names listed in the `wgQuickConfigs` setting | `pkexec wg-quick up/down` |
+| wg-quick | names listed in the `wgQuickConfigs` setting | `/usr/bin/pkexec /usr/bin/wg-quick up/down` |
 | unmanaged | any other live WireGuard interface | read-only |
 
 `wt0` (NetBird) is hidden by default via `excludeInterfaces`.
 
+## Optional root setup
+
+The plugin itself never runs anything from its own folder as root. That folder belongs to you, so any program running as you could change a script in it just before a password prompt. The two optional extras below install root-owned files outside your home directory, and you run their setup yourself, in a terminal. The panel's buttons only copy the command to the clipboard. Read the script first if you like: it's in `bin/` and short. Once the files are installed, the plugin uses only those root-owned copies.
+
 ## Peer stats (optional)
 
-The kernel only shows handshake times and per-peer counters to root. "Enable peer stats" runs
-`pkexec bin/setup-peer-stats $USER`, which installs:
+The kernel only shows handshake times and per-peer counters to root. "Set up peer stats" copies this command. Run it in a terminal:
+
+```
+sudo ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/setup-peer-stats "$USER"
+```
+
+It installs:
 
 - `/usr/local/bin/omarchy-wg-dump`, a wrapper around `wg show all dump` that replaces every private and preshared key with `(hidden)`
 - `/etc/sudoers.d/omarchy-wg-dump`, which lets you run only that wrapper, with no arguments, without a password and without filling the journal
 
-Undo: `pkexec ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/setup-peer-stats --remove`
+Undo: `sudo ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/setup-peer-stats --remove`
 
 If either path already holds a file the plugin didn't install, setup stops without changing anything (see [Files outside your home directory](#files-outside-your-home-directory)).
 
@@ -92,7 +101,13 @@ Connection health still works without the root helper. If a tunnel with keepaliv
 
 ## Tunnel DNS
 
-`omarchy dns` (Cloudflare/Google/Custom) writes a NetworkManager `[global-dns]` block, and while that block exists NetworkManager ignores every connection's own DNS. A tunnel's `DNS =` line is silently dropped. The panel's DNS row shows whether the tunnel's servers are actually in use, and **Fix tunnel DNS** (one password prompt) installs `bin/tunnel-dns-dispatcher` as `/etc/NetworkManager/dispatcher.d/90-omarchy-wireguard-dns`. When a WireGuard profile comes up, the hook sets that link's DNS in systemd-resolved, the way wg-quick does:
+`omarchy dns` (Cloudflare/Google/Custom) writes a NetworkManager `[global-dns]` block, and while that block exists NetworkManager ignores every connection's own DNS. A tunnel's `DNS =` line is silently dropped. The panel's DNS row shows whether the tunnel's servers are actually in use, and **Fix tunnel DNS** copies the command that installs `bin/tunnel-dns-dispatcher` as `/etc/NetworkManager/dispatcher.d/90-omarchy-wireguard-dns`. Run it in a terminal:
+
+```
+sudo ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/setup-tunnel-dns
+```
+
+ When a WireGuard profile comes up, the hook sets that link's DNS in systemd-resolved, the way wg-quick does:
 
 - **Which lookups use the tunnel:** if the profile's search domains include `~domain` entries, only lookups for those domains go through the tunnel (split DNS). Otherwise `~.` sends every lookup through the tunnel while it's up, so nothing leaks to the system DNS.
 - **Several tunnels at once:** see below.
@@ -101,11 +116,11 @@ Connection health still works without the root helper. If a tunnel with keepaliv
 
 Your system DNS choice is untouched and still applies whenever no tunnel is up. The hook works for `nmcli connection up` too, not only the plugin.
 
-Undo: `pkexec ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/setup-tunnel-dns --remove`
+Undo: `sudo ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/setup-tunnel-dns --remove`
 
 If something else is already installed at that path, the plugin leaves it in place and doesn't offer the fix.
 
-If you installed the hook from an older version of the plugin, the panel offers **Update DNS hook** (one password prompt) so it follows the Tunnel DNS setting.
+If you installed the hook from an older version of the plugin, the panel offers **Update DNS hook**, which copies the same setup command, so it follows the Tunnel DNS setting.
 
 ### Several tunnels with DNS
 
@@ -117,10 +132,10 @@ The choice is stored in the NetworkManager profile as `ipv4.dns-priority` and `i
 
 ## Uninstalling
 
-The peer-stats helper and the tunnel-DNS hook are root-owned copies outside the plugin folder, so `omarchy plugin remove` doesn't remove them. Remove them first, with one password prompt:
+The peer-stats helper and the tunnel-DNS hook are root-owned copies outside the plugin folder, so `omarchy plugin remove` doesn't remove them. Remove them first, in a terminal:
 
 ```
-pkexec ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/uninstall-system-files
+sudo ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/uninstall-system-files
 ```
 
 That removes `/etc/NetworkManager/dispatcher.d/90-omarchy-wireguard-dns`, `/usr/local/bin/omarchy-wg-dump`, and `/etc/sudoers.d/omarchy-wg-dump`, but only the ones the plugin installed. Your imported tunnels are NetworkManager profiles and stay until you delete them.

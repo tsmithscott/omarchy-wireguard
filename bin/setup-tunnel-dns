@@ -2,18 +2,21 @@
 # Installs (or removes) the WireGuard tunnel-DNS dispatcher script so a
 # WireGuard profile's DNS servers actually get used. See tunnel-dns-dispatcher.
 #
-# Run through pkexec:  pkexec setup-tunnel-dns <path-to-tunnel-dns-dispatcher>
-# Undo:                pkexec setup-tunnel-dns --remove
+# Run it yourself in a terminal (the plugin never runs it as root):
+#   sudo ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/setup-tunnel-dns
+# Undo:
+#   sudo ~/.config/omarchy/plugins/tsmithscott.wireguard/bin/setup-tunnel-dns --remove
 #
 # Never replaces or removes a dispatcher script at that path that this plugin
 # did not install (see system-files.bash).
 
 set -euo pipefail
 export PATH=/usr/bin:/usr/sbin
-source -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/system-files.bash"
+here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+source -- "$here/system-files.bash"
 
 target=$WG_PLUGIN_HOOK
-source=${1:?usage: setup-tunnel-dns <dispatcher-script> | --remove}
+source=${1:-$here/tunnel-dns-dispatcher}
 
 if [[ $source == --remove ]]; then
   wg_plugin_remove "$target"
