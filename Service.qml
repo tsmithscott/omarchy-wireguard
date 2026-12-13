@@ -344,15 +344,33 @@ Item {
   }
 
   property var _queue: []
+  property int _stepsSeq: 0
 
   // `after(ok)`, if given, runs once the command has exited: ok is true for
-  // exit status 0.
-  function enqueue(command, tunnelId, label, after) {
+  // exit status 0. Jobs sharing a `group` are steps of one change: when one
+  // fails, the group's remaining steps are dropped without running (and
+  // their `after` never runs).
+  function enqueue(command, tunnelId, label, after, group) {
     if (!command || command.length === 0) return
     var q = _queue.slice()
-    q.push({ command: command, id: tunnelId || "", label: label || "", after: after || null })
+    q.push({ command: command, id: tunnelId || "", label: label || "", after: after || null, group: group || 0 })
     _queue = q
     runNext()
+  }
+
+  // Runs `cmds` in order as one change to `t`, stopping at the first that
+  // fails. `after(ok)` runs once the last one has exited.
+  function enqueueSteps(cmds, t, after) {
+    if (!cmds || cmds.length === 0) return
+    var group = ++_stepsSeq
+    var id = t ? t.id : ""
+    for (var i = 0; i < cmds.length; i++)
+      enqueue(cmds[i], id, "", i === cmds.length - 1 ? after : null, group)
+  }
+
+  function dropGroup(group) {
+    if (!group) return
+    _queue = _queue.filter(function(job) { return job.group !== group })
   }
 
   function runNext() {
@@ -362,6 +380,7 @@ Item {
     _queue = q
     actionProcess.currentId = job.id
     actionProcess.after = job.after
+    actionProcess.group = job.group
     actionProcess.command = job.command
     if (job.label !== "") actionStatus = job.label
     actionProcess.running = true
@@ -476,10 +495,12 @@ Item {
   // Per-tunnel options from the panel. Each returns { bad, off }: entries it
   // couldn't parse, and ones for an address family the profile has switched
   // off. Nothing is changed when either is non-empty.
+  // A profile change and the reconnect or reapply after it run as one
+  // group: if the change fails, the tunnel isn't reconnected.
   function setDnsServers(t, text) {
     var r = Model.dnsCommands(t, text)
     if (reconnects(r.commands)) forgetStart(t)
-    for (var i = 0; i < r.commands.length; i++) enqueue(r.commands[i], "")
+    enqueueSteps(r.commands, t, null)
     return r
   }
 
@@ -487,14 +508,14 @@ Item {
     var r = Model.routesCommands(t, text)
     if (r.commands.length > 0 && isActive(t)) setPending(t, true)
     if (reconnects(r.commands)) forgetStart(t)
-    for (var i = 0; i < r.commands.length; i++) enqueue(r.commands[i], "")
+    enqueueSteps(r.commands, t, null)
     return r
   }
 
   // "all" | "domains" (with the domains typed into the panel).
   function setDnsScope(t, scope, text) {
     var r = Model.dnsScopeCommands(t, scope, text)
-    for (var i = 0; i < r.commands.length; i++) enqueue(r.commands[i], "")
+    enqueueSteps(r.commands, t, null)
     return r
   }
 
@@ -505,12 +526,14 @@ Item {
     var cmds = Model.routeAllCommands(t, on)
     if (cmds.length === 0) return
     if (!isActive(t) || !reconnects(cmds)) {
-      for (var i = 0; i < cmds.length; i++) enqueue(cmds[i], "")
+      enqueueSteps(cmds, t, null)
       return
     }
     // Connected: change the profile, reconnect, and only then drop the other
-    // full tunnels it replaces. If the reconnect fails they stay up, and
-    // the profile goes back to how it was and reconnects with that.
+    // full tunnels it replaces. The steps run as one group, so if the change
+    // itself fails nothing is reconnected and nothing else is dropped. If
+    // the reconnect fails, the others stay up too, and the profile goes back
+    // to how it was and reconnects with that.
     var full = Object.assign({}, t, { neverDefault: { v4: false, v6: false } })
     var replaced = on && !exclusive
       ? Model.routeConflicts(full, activeTunnels).filter(function(o) { return Model.canToggle(o) })
@@ -518,10 +541,9 @@ Item {
     var undo = Model.routeAllUndoCommands(t, on)
     setPending(t, true)
     forgetStart(t)
-    for (var j = 0; j < cmds.length - 1; j++) enqueue(cmds[j], "")
-    enqueue(cmds[cmds.length - 1], t.id, "", afterConnect(t, replaced, function() {
+    enqueueSteps(cmds, t, afterConnect(t, replaced, function() {
       setPending(t, true)
-      for (var k = 0; k < undo.length; k++) enqueue(undo[k], k === undo.length - 1 ? t.id : "")
+      enqueueSteps(undo, t, null)
     }))
   }
 
@@ -627,10 +649,12 @@ Item {
     id: actionProcess
     property string currentId: ""
     property var after: null
+    property int group: 0
     stdout: StdioCollector { id: actionOut; waitForEnd: true }
     stderr: StdioCollector { id: actionErr; waitForEnd: true }
     onExited: function(exitCode) {
       if (exitCode !== 0) {
+        root.dropGroup(actionProcess.group)
         if (actionProcess.currentId !== "") root.clearPending(actionProcess.currentId)
         // pkexec exits 126 when the user dismisses the prompt.
         root.lastError = exitCode === 126 ? "" : root.elide(String(actionErr.text || actionOut.text || "Command failed"))
