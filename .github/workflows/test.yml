@@ -13,6 +13,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The system-file tests read earlier releases' files from history.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
