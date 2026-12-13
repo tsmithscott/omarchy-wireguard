@@ -97,7 +97,7 @@ Connection health still works without the root helper. If a tunnel with keepaliv
 
 ## Tests
 
-`node test/model.test.js` and `bash test/system-files.test.sh`
+`node test/model.test.js`, `node test/queue.test.js` (which commands run, and in what order, when one fails) and `bash test/system-files.test.sh`. GitHub Actions runs them on every push.
 
 ## Tunnel DNS
 

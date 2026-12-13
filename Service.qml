@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Io
 import qs.Commons
 import "Model.js" as Model
+import "Queue.js" as Queue
 
 // Polls bin/wg-status, keeps the tunnel list, computes throughput, and runs
 // toggles. Never needs root for NetworkManager tunnels; wg-quick tunnels go
@@ -346,11 +347,12 @@ Item {
   property var _queue: []
   property int _stepsSeq: 0
 
+  // The rules for ordering and failures live in Queue.js (Node-tested).
   // One command. `done(ok)`, if given, runs once it has exited: ok is true
   // for exit status 0.
   function enqueue(command, tunnelId, label, done) {
     if (!command || command.length === 0) return
-    _push([{ command: command, id: tunnelId || "", label: label || "", group: 0, step: 0, last: true, done: done || null }])
+    _push(Queue.single(command, tunnelId, label, done))
   }
 
   // Runs `cmds` in order as one change to `t`, stopping at the first that
@@ -359,22 +361,12 @@ Item {
   // index of the step that failed.
   function enqueueSteps(cmds, t, done) {
     if (!cmds || cmds.length === 0) return
-    var group = ++_stepsSeq
-    var id = t ? t.id : ""
-    var jobs = []
-    for (var i = 0; i < cmds.length; i++)
-      jobs.push({ command: cmds[i], id: id, label: "", group: group, step: i, last: i === cmds.length - 1, done: done || null })
-    _push(jobs)
+    _push(Queue.steps(cmds, t ? t.id : "", ++_stepsSeq, done))
   }
 
   function _push(jobs) {
     _queue = _queue.concat(jobs)
     runNext()
-  }
-
-  function dropGroup(group) {
-    if (!group) return
-    _queue = _queue.filter(function(job) { return job.group !== group })
   }
 
   function runNext() {
@@ -502,13 +494,10 @@ Item {
   // so traffic it carried doesn't silently move to the normal network.
   // `onConnected` runs once the change is connected.
   function changeAndReconnect(t, cmds, undo, onConnected) {
-    var steps = cmds.length
-    enqueueSteps(cmds, t, function(ok, step) {
-      if (ok) { if (onConnected) onConnected(); return }
-      if (step !== steps - 1 || undo.length === 0) return
+    enqueueSteps(cmds, t, Queue.reconnectDone(cmds.length, onConnected, undo.length === 0 ? null : function() {
       setPending(t, true)
       enqueueSteps(undo, t, function(back) { if (!back) notifyLeftDown(t) })
-    })
+    }))
   }
 
   // Always shown, like notifyReplaced.
@@ -684,16 +673,16 @@ Item {
     onExited: function(exitCode) {
       var job = actionProcess.job || {}
       actionProcess.job = null
+      var next = Queue.settle(root._queue, job, exitCode === 0)
+      root._queue = next.queue
       if (exitCode !== 0) {
-        root.dropGroup(job.group)
         if (job.id) root.clearPending(job.id)
         // pkexec exits 126 when the user dismisses the prompt.
         root.lastError = exitCode === 126 ? "" : root.elide(String(actionErr.text || actionOut.text || "Command failed"))
       } else {
         root.lastError = ""
       }
-      // A group's `done` runs at its first failure or after its last step.
-      if (job.done && (exitCode !== 0 || job.last)) job.done(exitCode === 0, job.step)
+      if (next.fire) job.done(exitCode === 0, job.step)
       root.actionStatus = ""
       delayedRefresh.restart()
       Qt.callLater(root.runNext)

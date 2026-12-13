@@ -1,0 +1,35 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Model tests (parsing and nmcli commands)
+        run: node test/model.test.js
+      - name: Queue tests (command order and failure handling)
+        run: node test/queue.test.js
+      - name: System file ownership tests
+        run: bash test/system-files.test.sh
+      - name: Shell script syntax
+        run: for f in bin/* test/*.sh; do bash -n "$f"; done
+      - name: JSON files parse
+        run: |
+          node -e '
+            const fs = require("fs")
+            for (const f of ["manifest.json", "i18n/en.json"]) JSON.parse(fs.readFileSync(f, "utf8"))
+            const m = JSON.parse(fs.readFileSync("manifest.json", "utf8"))
+            if (!/^\d+\.\d+\.\d+$/.test(m.version)) throw new Error("manifest version: " + m.version)
+            for (const f of Object.values(m.entryPoints)) if (!fs.existsSync(f)) throw new Error("missing entry point " + f)
+          '
