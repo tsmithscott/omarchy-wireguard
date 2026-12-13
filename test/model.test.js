@@ -385,4 +385,31 @@ for (const file of fs.readdirSync(path.join(__dirname, "..")).filter(f => f.ends
     ["nmcli", "connection", "up", "uuid", UUID2]])
   assert.deepStrictEqual(M.routeAllUndoCommands(mkt(), true), [])
 }
+
+// ---- undoing a routes or DNS change whose reconnect failed ----
+{
+  const UUID3 = "66666666-7777-8888-9999-000000000000"
+  const mkt = (over) => Object.assign({ id: "nm:u", kind: "nm", uuid: UUID3, device: "home", active: true, addresses: ["10.1.0.2/24"], dns: ["10.73.12.53", "FD12::53"], routes: ["192.168.1.0/24", "fd34::/64"], routeSpecs: ["192.168.1.0/24 10.1.0.1 50", "fd34::/64"], neverDefault: { v4: false, v6: false }, familyOff: { v4: false, v6: false }, peers: [{ allowedIps: ["0.0.0.0/0"] }] }, over || {})
+  // Routes go back as the profile had them, next-hop and metric included.
+  assert.deepStrictEqual(M.routesUndoCommands(mkt()), [
+    ["nmcli", "connection", "modify", "uuid", UUID3, "ipv4.routes", "192.168.1.0/24 10.1.0.1 50", "ipv6.routes", "fd34::/64"],
+    ["nmcli", "connection", "up", "uuid", UUID3]])
+  assert.deepStrictEqual(M.routesUndoCommands(mkt({ routeSpecs: [] })), [
+    ["nmcli", "connection", "modify", "uuid", UUID3, "ipv4.routes", "", "ipv6.routes", ""],
+    ["nmcli", "connection", "up", "uuid", UUID3]])
+  // DNS servers go back per family; the tunnel is brought up again.
+  assert.deepStrictEqual(M.dnsUndoCommands(mkt()), [
+    ["nmcli", "connection", "modify", "uuid", UUID3, "ipv4.dns", "10.73.12.53", "ipv6.dns", "fd12::53"],
+    ["nmcli", "connection", "up", "uuid", UUID3]])
+  // Inactive tunnels never reconnect, so there is nothing to undo.
+  assert.deepStrictEqual(M.routesUndoCommands(mkt({ active: false })), [])
+  assert.deepStrictEqual(M.dnsUndoCommands(mkt({ active: false })), [])
+  assert.deepStrictEqual(M.dnsUndoCommands(mkt({ kind: "wgquick" })), [])
+  // The change and its undo name the same profile settings.
+  const change = M.routesCommands(mkt(), "10.73.12.0/24").commands
+  assert.deepStrictEqual(change[0].slice(5).filter((_, i) => i % 2 === 0), M.routesUndoCommands(mkt())[0].slice(5).filter((_, i) => i % 2 === 0))
+  const clear = M.dnsCommands(mkt(), "").commands
+  assert.deepStrictEqual(clear.map((c) => c.slice(0, 3)), [["nmcli", "connection", "modify"], ["nmcli", "connection", "down"], ["nmcli", "connection", "up"]])
+  assert.deepStrictEqual(clear[0].slice(5).filter((_, i) => i % 2 === 0), M.dnsUndoCommands(mkt())[0].slice(5).filter((_, i) => i % 2 === 0))
+}
 console.log("model tests passed")

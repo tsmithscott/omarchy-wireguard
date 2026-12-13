@@ -40,7 +40,7 @@ Requirements: Omarchy with shell plugin support, NetworkManager (Omarchy's defau
 
 Each connected tunnel set to *All lookups* gets systemd-resolved's catch-all `~.`. With more than one, resolved asks all of them at once and takes the first answer; **Settings → Tunnel DNS** picks one to answer instead (see [Several tunnels with DNS](#several-tunnels-with-dns)). Tunnels set to *Only its domains* never compete: each answers its own domains, whatever else is up.
 
-Changing routing on a connected tunnel reconnects it (about a second). `nmcli device reapply` would avoid that, but it can crash NetworkManager when a WireGuard default route is switched back on. wg-quick and unmanaged tunnels aren't editable here; change their own config.
+Changing routing on a connected tunnel reconnects it (about a second). `nmcli device reapply` would avoid that, but it can crash NetworkManager when a WireGuard default route is switched back on. If the profile change fails, the tunnel isn't touched. If the reconnect fails, the previous settings are put back and the tunnel reconnects with them. If that fails too, a notification says the tunnel is down. The same applies when clearing DNS servers. wg-quick and unmanaged tunnels aren't editable here; change their own config.
 
 ## Multiple tunnels
 

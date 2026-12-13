@@ -346,26 +346,30 @@ Item {
   property var _queue: []
   property int _stepsSeq: 0
 
-  // `after(ok)`, if given, runs once the command has exited: ok is true for
-  // exit status 0. Jobs sharing a `group` are steps of one change: when one
-  // fails, the group's remaining steps are dropped without running (and
-  // their `after` never runs).
-  function enqueue(command, tunnelId, label, after, group) {
+  // One command. `done(ok)`, if given, runs once it has exited: ok is true
+  // for exit status 0.
+  function enqueue(command, tunnelId, label, done) {
     if (!command || command.length === 0) return
-    var q = _queue.slice()
-    q.push({ command: command, id: tunnelId || "", label: label || "", after: after || null, group: group || 0 })
-    _queue = q
-    runNext()
+    _push([{ command: command, id: tunnelId || "", label: label || "", group: 0, step: 0, last: true, done: done || null }])
   }
 
   // Runs `cmds` in order as one change to `t`, stopping at the first that
-  // fails. `after(ok)` runs once the last one has exited.
-  function enqueueSteps(cmds, t, after) {
+  // fails: the steps after it are dropped without running. `done(ok, step)`
+  // runs exactly once: ok when every step succeeded, otherwise with the
+  // index of the step that failed.
+  function enqueueSteps(cmds, t, done) {
     if (!cmds || cmds.length === 0) return
     var group = ++_stepsSeq
     var id = t ? t.id : ""
+    var jobs = []
     for (var i = 0; i < cmds.length; i++)
-      enqueue(cmds[i], id, "", i === cmds.length - 1 ? after : null, group)
+      jobs.push({ command: cmds[i], id: id, label: "", group: group, step: i, last: i === cmds.length - 1, done: done || null })
+    _push(jobs)
+  }
+
+  function _push(jobs) {
+    _queue = _queue.concat(jobs)
+    runNext()
   }
 
   function dropGroup(group) {
@@ -378,9 +382,7 @@ Item {
     var q = _queue.slice()
     var job = q.shift()
     _queue = q
-    actionProcess.currentId = job.id
-    actionProcess.after = job.after
-    actionProcess.group = job.group
+    actionProcess.job = job
     actionProcess.command = job.command
     if (job.label !== "") actionStatus = job.label
     actionProcess.running = true
@@ -398,13 +400,14 @@ Item {
 
   // Make before break: the tunnels `t` replaces stay up until `t` is
   // connected, so a failed connection never leaves traffic on the normal
-  // network. `onFail` runs instead when it doesn't connect.
-  function afterConnect(t, replaced, onFail) {
-    return function(ok) {
-      if (!ok) { if (onFail) onFail(); return }
-      for (var i = 0; i < replaced.length; i++) down(replaced[i])
-      if (replaced.length > 0) notifyReplaced(t, replaced.map(function(o) { return o.name }))
-    }
+  // network. Nothing changes when it doesn't connect.
+  function afterConnect(t, replaced) {
+    return function(ok) { if (ok) dropReplaced(t, replaced) }
+  }
+
+  function dropReplaced(t, replaced) {
+    for (var i = 0; i < replaced.length; i++) down(replaced[i])
+    if (replaced.length > 0) notifyReplaced(t, replaced.map(function(o) { return o.name }))
   }
 
   function up(t) {
@@ -414,7 +417,7 @@ Item {
     var replaced = replacedBy(t)
     setPending(t, true)
     rememberLast(t)
-    enqueue(Model.upCommand(t), t.id, "", afterConnect(t, replaced, null))
+    enqueue(Model.upCommand(t), t.id, "", afterConnect(t, replaced))
   }
 
   function down(t) {
@@ -488,8 +491,32 @@ Item {
   // null to go back to automatic (every full-DNS tunnel is asked, first
   // answer wins). Stored as NetworkManager's own ipv4/ipv6.dns-priority.
   function setPreferredDns(t) {
-    var cmds = Model.preferDnsCommands(tunnels, t)
-    for (var i = 0; i < cmds.length; i++) enqueue(cmds[i], "")
+    enqueueSteps(Model.preferDnsCommands(tunnels, t), null, null)
+  }
+
+  // Settings changes that reconnect a connected tunnel run as one group of
+  // steps (profile change, then reconnect), so a failed change never
+  // reconnects. If the reconnect itself (the last step) fails, the tunnel
+  // is down: `undo` puts the profile back as it was and brings it up with
+  // that. Should even that fail, a notification says the tunnel is down,
+  // so traffic it carried doesn't silently move to the normal network.
+  // `onConnected` runs once the change is connected.
+  function changeAndReconnect(t, cmds, undo, onConnected) {
+    var steps = cmds.length
+    enqueueSteps(cmds, t, function(ok, step) {
+      if (ok) { if (onConnected) onConnected(); return }
+      if (step !== steps - 1 || undo.length === 0) return
+      setPending(t, true)
+      enqueueSteps(undo, t, function(back) { if (!back) notifyLeftDown(t) })
+    })
+  }
+
+  // Always shown, like notifyReplaced.
+  function notifyLeftDown(t) {
+    Quickshell.execDetached(["notify-send", "-a", "WireGuard", "-u", "critical", "-i", "network-vpn",
+      "WireGuard: " + String(t.name || "") + " is disconnected",
+      "A settings change failed and the tunnel couldn't reconnect. " +
+      (Model.routesAll(t) ? "Traffic it carried now uses your normal network." : "Reconnect it from the panel.")])
   }
 
   // Per-tunnel options from the panel. Each returns { bad, off }: entries it
@@ -499,16 +526,26 @@ Item {
   // group: if the change fails, the tunnel isn't reconnected.
   function setDnsServers(t, text) {
     var r = Model.dnsCommands(t, text)
-    if (reconnects(r.commands)) forgetStart(t)
-    enqueueSteps(r.commands, t, null)
+    if (reconnects(r.commands)) {
+      // Clearing them takes the tunnel down and up again.
+      forgetStart(t)
+      setPending(t, true)
+      changeAndReconnect(t, r.commands, Model.dnsUndoCommands(t), null)
+    } else {
+      enqueueSteps(r.commands, t, null)
+    }
     return r
   }
 
   function setRoutes(t, text) {
     var r = Model.routesCommands(t, text)
     if (r.commands.length > 0 && isActive(t)) setPending(t, true)
-    if (reconnects(r.commands)) forgetStart(t)
-    enqueueSteps(r.commands, t, null)
+    if (reconnects(r.commands)) {
+      forgetStart(t)
+      changeAndReconnect(t, r.commands, Model.routesUndoCommands(t), null)
+    } else {
+      enqueueSteps(r.commands, t, null)
+    }
     return r
   }
 
@@ -530,21 +567,15 @@ Item {
       return
     }
     // Connected: change the profile, reconnect, and only then drop the other
-    // full tunnels it replaces. The steps run as one group, so if the change
-    // itself fails nothing is reconnected and nothing else is dropped. If
-    // the reconnect fails, the others stay up too, and the profile goes back
-    // to how it was and reconnects with that.
+    // full tunnels it replaces (see changeAndReconnect). If the change or
+    // the reconnect fails, the others stay up.
     var full = Object.assign({}, t, { neverDefault: { v4: false, v6: false } })
     var replaced = on && !exclusive
       ? Model.routeConflicts(full, activeTunnels).filter(function(o) { return Model.canToggle(o) })
       : []
-    var undo = Model.routeAllUndoCommands(t, on)
     setPending(t, true)
     forgetStart(t)
-    enqueueSteps(cmds, t, afterConnect(t, replaced, function() {
-      setPending(t, true)
-      enqueueSteps(undo, t, null)
-    }))
+    changeAndReconnect(t, cmds, Model.routeAllUndoCommands(t, on), function() { dropReplaced(t, replaced) })
   }
 
   function checkPublicIp() {
@@ -647,23 +678,22 @@ Item {
 
   Process {
     id: actionProcess
-    property string currentId: ""
-    property var after: null
-    property int group: 0
+    property var job: null
     stdout: StdioCollector { id: actionOut; waitForEnd: true }
     stderr: StdioCollector { id: actionErr; waitForEnd: true }
     onExited: function(exitCode) {
+      var job = actionProcess.job || {}
+      actionProcess.job = null
       if (exitCode !== 0) {
-        root.dropGroup(actionProcess.group)
-        if (actionProcess.currentId !== "") root.clearPending(actionProcess.currentId)
+        root.dropGroup(job.group)
+        if (job.id) root.clearPending(job.id)
         // pkexec exits 126 when the user dismisses the prompt.
         root.lastError = exitCode === 126 ? "" : root.elide(String(actionErr.text || actionOut.text || "Command failed"))
       } else {
         root.lastError = ""
       }
-      var after = actionProcess.after
-      actionProcess.after = null
-      if (after) after(exitCode === 0)
+      // A group's `done` runs at its first failure or after its last step.
+      if (job.done && (exitCode !== 0 || job.last)) job.done(exitCode === 0, job.step)
       root.actionStatus = ""
       delayedRefresh.restart()
       Qt.callLater(root.runNext)

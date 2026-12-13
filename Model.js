@@ -638,17 +638,24 @@ function routeAllCommands(tunnel, on) {
   var nd = on ? "no" : "yes"
   var modify = ["nmcli", "connection", "modify", "uuid", tunnel.uuid, "ipv4.never-default", nd, "ipv6.never-default", nd]
   var extra = on ? [] : suggestedRoutes(tunnel)
-  if (extra.length > 0) {
-    var specs = { v4: [], v6: [] }
-    var existing = tunnel.routeSpecs || []
-    for (var i = 0; i < existing.length; i++) {
-      var c = parseCidr(String(existing[i]).trim().split(/\s+/)[0])
-      if (c) specs[c.family].push(String(existing[i]))
-    }
-    for (var j = 0; j < extra.length; j++) specs[parseCidr(extra[j]).family].push(extra[j])
-    modify = modify.concat(["ipv4.routes", specs.v4.join(", "), "ipv6.routes", specs.v6.join(", ")])
-  }
+  if (extra.length > 0) modify = modify.concat(routeArgs(tunnel, extra))
   return [modify].concat(reconnectCommand(tunnel))
+}
+
+// "ipv4.routes", "...", "ipv6.routes", "..." for nmcli: the profile's routes
+// as it has them (next-hop and metric kept), plus `extra` networks.
+function routeArgs(tunnel, extra) {
+  var specs = { v4: [], v6: [] }
+  var existing = (tunnel && tunnel.routeSpecs) || []
+  for (var i = 0; i < existing.length; i++) {
+    var c = parseCidr(String(existing[i]).trim().split(/\s+/)[0])
+    if (c) specs[c.family].push(String(existing[i]))
+  }
+  for (var j = 0; j < (extra || []).length; j++) {
+    var e = parseCidr(extra[j])
+    if (e) specs[e.family].push(extra[j])
+  }
+  return ["ipv4.routes", specs.v4.join(", "), "ipv6.routes", specs.v6.join(", ")]
 }
 
 // Puts back what routeAllCommands(tunnel, on) changed (route-all setting and
@@ -659,16 +666,28 @@ function routeAllUndoCommands(tunnel, on) {
   var nd = tunnel.neverDefault || {}
   var modify = ["nmcli", "connection", "modify", "uuid", tunnel.uuid,
     "ipv4.never-default", nd.v4 ? "yes" : "no", "ipv6.never-default", nd.v6 ? "yes" : "no"]
-  if (!on && suggestedRoutes(tunnel).length > 0) {
-    var specs = { v4: [], v6: [] }
-    var existing = tunnel.routeSpecs || []
-    for (var i = 0; i < existing.length; i++) {
-      var c = parseCidr(String(existing[i]).trim().split(/\s+/)[0])
-      if (c) specs[c.family].push(String(existing[i]))
-    }
-    modify = modify.concat(["ipv4.routes", specs.v4.join(", "), "ipv6.routes", specs.v6.join(", ")])
-  }
+  if (!on && suggestedRoutes(tunnel).length > 0) modify = modify.concat(routeArgs(tunnel, []))
   return [modify].concat(reconnectCommand(tunnel))
+}
+
+// Puts back the routes routesCommands(tunnel, ...) replaced and reconnects.
+// Used when the reconnect after the change fails. Nothing for an inactive
+// tunnel: its change never reconnects.
+function routesUndoCommands(tunnel) {
+  if (!tunnel || tunnel.kind !== "nm" || !tunnel.active) return []
+  return [["nmcli", "connection", "modify", "uuid", tunnel.uuid].concat(routeArgs(tunnel, []))].concat(reconnectCommand(tunnel))
+}
+
+// Puts back the DNS servers dnsCommands(tunnel, ...) cleared and brings the
+// tunnel up again. Used when clearing them took the tunnel down and it then
+// failed to come back up.
+function dnsUndoCommands(tunnel) {
+  if (!tunnel || tunnel.kind !== "nm" || !tunnel.active) return []
+  var parsed = parseDnsServers((tunnel.dns || []).join(","))
+  return [
+    ["nmcli", "connection", "modify", "uuid", tunnel.uuid, "ipv4.dns", parsed.v4.join(","), "ipv6.dns", parsed.v6.join(",")],
+    ["nmcli", "connection", "up", "uuid", tunnel.uuid]
+  ]
 }
 
 // ---- which lookups a tunnel's DNS answers --------------------------------
@@ -1011,6 +1030,9 @@ if (typeof module !== "undefined") {
     dnsPriority: dnsPriority,
     hasRoutingDomains: hasRoutingDomains,
     routeAllUndoCommands: routeAllUndoCommands,
+    routesUndoCommands: routesUndoCommands,
+    dnsUndoCommands: dnsUndoCommands,
+    routeArgs: routeArgs,
     dnsRole: dnsRole,
     dnsCatchAll: dnsCatchAll,
     preferredDnsTunnel: preferredDnsTunnel,
